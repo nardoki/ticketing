@@ -1,0 +1,132 @@
+from django.http import Http404, HttpResponse
+from drf_spectacular.utils import extend_schema
+from rest_framework import generics, status, viewsets
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.common.permissions import IsApprovedOrganizer, IsAttendee
+from apps.events.models import Event
+from apps.sales.models import Booking, Ticket
+from apps.sales.serializers import (
+    BookingSerializer,
+    CreateBookingSerializer,
+    PaymentSerializer,
+    SimulatePaymentSerializer,
+    TicketSerializer,
+)
+from apps.sales.services import (
+    create_online_booking,
+    create_online_payment,
+    render_qr_png_bytes,
+    simulate_online_payment,
+)
+
+
+class BookingViewSet(viewsets.ReadOnlyModelViewSet):
+    serializer_class = BookingSerializer
+
+    def get_permissions(self):
+        if self.action == "create":
+            return [IsAttendee()]
+        return [IsAuthenticated()]
+
+    def get_queryset(self):
+        user = self.request.user
+        base = Booking.objects.select_related("event", "buyer", "sold_by").prefetch_related(
+            "items__ticket_type", "payments", "tickets__ticket_type", "tickets__check_in"
+        )
+        if user.role == "admin":
+            return base.all()
+        if user.role == "organizer":
+            profile = getattr(user, "organizer_profile", None)
+            if profile and profile.status == "approved":
+                return base.filter(event__organizer=user)
+            return base.none()
+        if user.role == "attendee":
+            return base.filter(buyer=user)
+        return base.none()
+
+    @extend_schema(request=CreateBookingSerializer, responses={201: BookingSerializer})
+    def create(self, request, *args, **kwargs):
+        serializer = CreateBookingSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        event = generics.get_object_or_404(
+            Event.objects.filter(status=Event.Status.PUBLISHED),
+            pk=serializer.validated_data["event"],
+        )
+        booking = create_online_booking(
+            user=request.user,
+            event=event,
+            items=serializer.validated_data["items"],
+        )
+        booking = self.get_queryset().get(pk=booking.pk)
+        return Response(BookingSerializer(booking).data, status=status.HTTP_201_CREATED)
+
+
+class BookingPaymentCreateView(APIView):
+    permission_classes = [IsAttendee]
+
+    @extend_schema(request=None, responses={201: PaymentSerializer})
+    def post(self, request, booking_id):
+        payment = create_online_payment(booking_id=booking_id, user=request.user)
+        if payment is None:
+            raise Http404("Booking not found.")
+        return Response(PaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
+
+
+class PaymentSimulateView(APIView):
+    permission_classes = [IsAttendee]
+
+    @extend_schema(request=SimulatePaymentSerializer, responses={200: PaymentSerializer})
+    def post(self, request, pk):
+        serializer = SimulatePaymentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        payment = simulate_online_payment(
+            payment_id=pk,
+            user=request.user,
+            result=serializer.validated_data["result"],
+        )
+        if payment is None:
+            raise Http404("Payment not found.")
+        return Response(PaymentSerializer(payment).data, status=status.HTTP_200_OK)
+
+
+class AttendeeTicketListView(generics.ListAPIView):
+    permission_classes = [IsAttendee]
+    serializer_class = TicketSerializer
+
+    def get_queryset(self):
+        return (
+            Ticket.objects.select_related("event", "ticket_type", "booking", "check_in")
+            .filter(owner=self.request.user)
+        )
+
+
+class TicketQRPngView(APIView):
+    permission_classes = [IsAttendee]
+
+    @extend_schema(responses={200: bytes})
+    def get(self, request, pk):
+        ticket = generics.get_object_or_404(
+            Ticket.objects.filter(owner=request.user),
+            pk=pk,
+        )
+        png_bytes = render_qr_png_bytes(ticket.qr_token)
+        return HttpResponse(png_bytes, content_type="image/png")
+
+
+class TicketDownloadView(APIView):
+    permission_classes = [IsAttendee]
+
+    @extend_schema(responses={200: bytes})
+    def get(self, request, pk):
+        ticket = generics.get_object_or_404(
+            Ticket.objects.filter(owner=request.user),
+            pk=pk,
+        )
+        png_bytes = render_qr_png_bytes(ticket.qr_token)
+        response = HttpResponse(png_bytes, content_type="image/png")
+        response["Content-Disposition"] = f'attachment; filename="{ticket.ticket_number}.png"'
+        return response
