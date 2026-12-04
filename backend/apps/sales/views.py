@@ -1,3 +1,4 @@
+from django.db.models import Count, Q
 from django.http import Http404, HttpResponse
 from drf_spectacular.utils import extend_schema
 from rest_framework import generics, status, viewsets
@@ -5,16 +6,19 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.common.permissions import IsApprovedOrganizer, IsAttendee, IsPOS
-from apps.events.models import Event, StaffAssignment
+from apps.common.permissions import IsApprovedOrganizer, IsAttendee, IsPOS, IsScanner
+from apps.events.models import Event, StaffAssignment, TicketType
 from apps.events.serializers import EventSerializer
-from apps.sales.models import Booking, Ticket
+from apps.sales.models import Booking, CheckIn, Ticket
 from apps.sales.serializers import (
     BookingSerializer,
+    CheckInSerializer,
     CreateBookingSerializer,
     PaymentSerializer,
     SimulatePaymentSerializer,
     TicketSerializer,
+    ValidateTicketResponseSerializer,
+    ValidateTicketSerializer,
 )
 from apps.sales.services import (
     create_online_booking,
@@ -22,6 +26,7 @@ from apps.sales.services import (
     create_pos_sale,
     render_qr_png_bytes,
     simulate_online_payment,
+    validate_ticket_scan,
 )
 
 
@@ -65,6 +70,82 @@ class BookingViewSet(viewsets.ReadOnlyModelViewSet):
         )
         booking = self.get_queryset().get(pk=booking.pk)
         return Response(BookingSerializer(booking).data, status=status.HTTP_201_CREATED)
+
+
+class TicketValidateView(APIView):
+    permission_classes = [IsScanner]
+
+    @extend_schema(request=ValidateTicketSerializer, responses={200: ValidateTicketResponseSerializer})
+    def post(self, request):
+        serializer = ValidateTicketSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        outcome = validate_ticket_scan(
+            scanner_user=request.user,
+            qr_token=serializer.validated_data.get("qr_token", ""),
+            ticket_number=serializer.validated_data.get("ticket_number", ""),
+        )
+        return Response(outcome, status=status.HTTP_200_OK)
+
+
+class ScannerEventListView(generics.ListAPIView):
+    permission_classes = [IsScanner]
+    serializer_class = EventSerializer
+
+    def get_queryset(self):
+        return (
+            Event.objects.filter(staff_assignments__staff=self.request.user)
+            .select_related("organizer", "organizer__organizer_profile")
+            .prefetch_related("ticket_types")
+            .distinct()
+        )
+
+
+class ScannerAttendanceListView(generics.ListAPIView):
+    permission_classes = [IsScanner]
+    serializer_class = CheckInSerializer
+
+    def get_queryset(self):
+        qs = (
+            CheckIn.objects.filter(event__staff_assignments__staff=self.request.user)
+            .select_related("ticket", "ticket__ticket_type", "event", "scanned_by")
+            .distinct()
+        )
+        event_id = self.request.query_params.get("event")
+        if event_id:
+            qs = qs.filter(event_id=event_id)
+        return qs
+
+
+class OrganizerEventAttendanceView(APIView):
+    permission_classes = [IsApprovedOrganizer]
+
+    def get(self, request, event_id):
+        event = generics.get_object_or_404(
+            Event.objects.filter(organizer=request.user),
+            pk=event_id,
+        )
+        total_tickets = Ticket.objects.filter(event=event).exclude(status=Ticket.Status.CANCELLED).count()
+        checked_in = CheckIn.objects.filter(event=event).count()
+        by_type = list(
+            TicketType.objects.filter(event=event).annotate(
+                issued=Count("tickets", filter=~Q(tickets__status=Ticket.Status.CANCELLED), distinct=True),
+                checked_in=Count("tickets__check_in", distinct=True),
+            ).values("id", "name", "total_quantity", "sold_count", "issued", "checked_in")
+        )
+        recent_check_ins = CheckIn.objects.filter(event=event).select_related(
+            "ticket", "ticket__ticket_type", "event", "scanned_by"
+        )[:50]
+        return Response(
+            {
+                "event_id": event.id,
+                "event_title": event.title,
+                "total_tickets": total_tickets,
+                "checked_in": checked_in,
+                "remaining_to_check_in": max(0, total_tickets - checked_in),
+                "by_ticket_type": by_type,
+                "recent_check_ins": CheckInSerializer(recent_check_ins, many=True).data,
+            }
+        )
 
 
 class BookingPaymentCreateView(APIView):
@@ -180,3 +261,79 @@ class POSSaleListCreateView(generics.ListCreateAPIView):
         )
         booking = self.get_queryset().get(pk=booking.pk)
         return Response(BookingSerializer(booking).data, status=status.HTTP_201_CREATED)
+
+
+class TicketValidateView(APIView):
+    permission_classes = [IsScanner]
+
+    @extend_schema(request=ValidateTicketSerializer, responses={200: ValidateTicketResponseSerializer})
+    def post(self, request):
+        serializer = ValidateTicketSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        outcome = validate_ticket_scan(
+            scanner_user=request.user,
+            qr_token=serializer.validated_data.get("qr_token", ""),
+            ticket_number=serializer.validated_data.get("ticket_number", ""),
+        )
+        return Response(outcome, status=status.HTTP_200_OK)
+
+
+class ScannerEventListView(generics.ListAPIView):
+    permission_classes = [IsScanner]
+    serializer_class = EventSerializer
+
+    def get_queryset(self):
+        return (
+            Event.objects.filter(staff_assignments__staff=self.request.user)
+            .select_related("organizer", "organizer__organizer_profile")
+            .prefetch_related("ticket_types")
+            .distinct()
+        )
+
+
+class ScannerAttendanceListView(generics.ListAPIView):
+    permission_classes = [IsScanner]
+    serializer_class = CheckInSerializer
+
+    def get_queryset(self):
+        qs = (
+            CheckIn.objects.filter(event__staff_assignments__staff=self.request.user)
+            .select_related("ticket", "ticket__ticket_type", "event", "scanned_by")
+            .distinct()
+        )
+        event_id = self.request.query_params.get("event")
+        if event_id:
+            qs = qs.filter(event_id=event_id)
+        return qs
+
+
+class OrganizerEventAttendanceView(APIView):
+    permission_classes = [IsApprovedOrganizer]
+
+    def get(self, request, event_id):
+        event = generics.get_object_or_404(
+            Event.objects.filter(organizer=request.user),
+            pk=event_id,
+        )
+        total_tickets = Ticket.objects.filter(event=event).exclude(status=Ticket.Status.CANCELLED).count()
+        checked_in = CheckIn.objects.filter(event=event).count()
+        by_type = list(
+            TicketType.objects.filter(event=event).annotate(
+                issued=Count("tickets", filter=~Q(tickets__status=Ticket.Status.CANCELLED), distinct=True),
+                checked_in=Count("tickets__check_in", distinct=True),
+            ).values("id", "name", "total_quantity", "sold_count", "issued", "checked_in")
+        )
+        recent_check_ins = CheckIn.objects.filter(event=event).select_related(
+            "ticket", "ticket__ticket_type", "event", "scanned_by"
+        )[:50]
+        return Response(
+            {
+                "event_id": event.id,
+                "event_title": event.title,
+                "total_tickets": total_tickets,
+                "checked_in": checked_in,
+                "remaining_to_check_in": max(0, total_tickets - checked_in),
+                "by_ticket_type": by_type,
+                "recent_check_ins": CheckInSerializer(recent_check_ins, many=True).data,
+            }
+        )

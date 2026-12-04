@@ -4,14 +4,14 @@ import uuid
 from decimal import Decimal
 
 import qrcode
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from rest_framework import serializers
 
 from apps.common.exceptions import ConflictError
-from apps.events.models import Event, TicketType
+from apps.events.models import Event, StaffAssignment, TicketType
 from apps.finance.services import record_sale
-from apps.sales.models import Booking, BookingItem, Payment, Ticket
+from apps.sales.models import Booking, BookingItem, CheckIn, Payment, Ticket
 
 
 def generate_booking_reference() -> str:
@@ -241,6 +241,77 @@ def create_pos_sale(*, staff_user, event: Event, items: list[dict]) -> Booking:
         record_sale(booking)
 
     return booking
+
+
+def validate_ticket_scan(*, scanner_user, qr_token: str = "", ticket_number: str = "") -> dict:
+    token = (qr_token or "").strip()
+    t_num = (ticket_number or "").strip()
+
+    with transaction.atomic():
+        qs = Ticket.objects.select_for_update().select_related("event", "ticket_type")
+        ticket = None
+        if token:
+            ticket = qs.filter(qr_token=token).first()
+            if ticket is None and not t_num:
+                # Also allow entering ticket_number into qr_token input box
+                ticket = qs.filter(ticket_number=token).first()
+        elif t_num:
+            ticket = qs.filter(ticket_number=t_num).first()
+
+        if ticket is None:
+            return {"result": "invalid", "checked_in_at": None, "ticket": None}
+
+        is_assigned = StaffAssignment.objects.filter(
+            event_id=ticket.event_id,
+            staff=scanner_user,
+        ).exists()
+        if not is_assigned:
+            return {"result": "wrong_event", "checked_in_at": None, "ticket": None}
+
+        limited_ticket = {
+            "id": ticket.id,
+            "ticket_number": ticket.ticket_number,
+            "ticket_type": ticket.ticket_type.name,
+            "event_id": ticket.event_id,
+            "event_title": ticket.event.title,
+            "status": ticket.status,
+        }
+
+        if ticket.event.status == Event.Status.CANCELLED or ticket.status == Ticket.Status.CANCELLED:
+            return {"result": "cancelled", "checked_in_at": None, "ticket": limited_ticket}
+
+        if ticket.status == Ticket.Status.USED:
+            existing = CheckIn.objects.filter(ticket=ticket).first()
+            return {
+                "result": "already_used",
+                "checked_in_at": existing.scanned_at if existing else None,
+                "ticket": limited_ticket,
+            }
+
+        try:
+            with transaction.atomic():
+                check_in = CheckIn.objects.create(
+                    ticket=ticket,
+                    event=ticket.event,
+                    scanned_by=scanner_user,
+                )
+        except IntegrityError:
+            existing = CheckIn.objects.filter(ticket=ticket).first()
+            return {
+                "result": "already_used",
+                "checked_in_at": existing.scanned_at if existing else None,
+                "ticket": limited_ticket,
+            }
+
+        ticket.status = Ticket.Status.USED
+        ticket.save(update_fields=["status"])
+        limited_ticket["status"] = Ticket.Status.USED
+
+        return {
+            "result": "valid",
+            "checked_in_at": check_in.scanned_at,
+            "ticket": limited_ticket,
+        }
 
 
 def render_qr_png_bytes(qr_token: str) -> bytes:

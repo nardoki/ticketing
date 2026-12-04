@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from apps.sales.models import Booking, BookingItem, Payment, Ticket
+from apps.sales.models import Booking, BookingItem, CheckIn, Payment, Ticket
 
 
 class BookingItemInputSerializer(serializers.Serializer):
@@ -104,3 +104,51 @@ class BookingSerializer(serializers.ModelSerializer):
 
 class SimulatePaymentSerializer(serializers.Serializer):
     result = serializers.ChoiceField(choices=["success", "failed"])
+
+
+class ValidateTicketSerializer(serializers.Serializer):
+    qr_token = serializers.CharField(required=False, allow_blank=True, default="")
+    ticket_number = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate(self, attrs):
+        if not (attrs.get("qr_token", "").strip() or attrs.get("ticket_number", "").strip()):
+            raise serializers.ValidationError("Either qr_token or ticket_number is required.")
+        return attrs
+
+
+class LimitedTicketSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    ticket_number = serializers.CharField()
+    ticket_type = serializers.CharField()
+    event_id = serializers.IntegerField()
+    event_title = serializers.CharField()
+    status = serializers.CharField()
+
+
+class ValidateTicketResponseSerializer(serializers.Serializer):
+    result = serializers.ChoiceField(
+        choices=["valid", "invalid", "already_used", "wrong_event", "cancelled"]
+    )
+    checked_in_at = serializers.DateTimeField(allow_null=True)
+    ticket = LimitedTicketSerializer(allow_null=True)
+
+
+class CheckInSerializer(serializers.ModelSerializer):
+    ticket_number = serializers.CharField(source="ticket.ticket_number", read_only=True)
+    ticket_type_name = serializers.CharField(source="ticket.ticket_type.name", read_only=True)
+    event_title = serializers.CharField(source="event.title", read_only=True)
+    scanned_by_email = serializers.EmailField(source="scanned_by.email", read_only=True)
+
+    class Meta:
+        model = CheckIn
+        fields = [
+            "id",
+            "ticket",
+            "ticket_number",
+            "ticket_type_name",
+            "event",
+            "event_title",
+            "scanned_by",
+            "scanned_by_email",
+            "scanned_at",
+        ]
