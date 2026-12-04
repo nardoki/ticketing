@@ -1,8 +1,13 @@
 from decimal import Decimal, ROUND_HALF_UP
+from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Sum
+from django.utils import timezone
 
-from apps.finance.models import FinancialTransaction, PayoutRequest, PlatformSettings
+from apps.common.exceptions import ConflictError
+from apps.finance.models import FinancialTransaction, PayoutAccount, PayoutRequest, PlatformSettings
+
+User = get_user_model()
 
 
 def record_sale(booking):
@@ -70,3 +75,77 @@ def get_organizer_balance_summary(organizer):
         "pending_payouts": pending_payouts,
         "available": available,
     }
+
+
+def create_payout_request(*, organizer, payout_account: PayoutAccount, amount: Decimal) -> PayoutRequest:
+    with transaction.atomic():
+        # Lock organizer user row to serialize concurrent payout requests
+        User.objects.select_for_update().get(pk=organizer.pk)
+        summary = get_organizer_balance_summary(organizer)
+        if amount > summary["available"]:
+            raise ConflictError(
+                f"Requested amount ({amount}) exceeds available balance ({summary['available']})."
+            )
+        payout = PayoutRequest.objects.create(
+            organizer=organizer,
+            payout_account=payout_account,
+            amount=amount,
+            status=PayoutRequest.Status.PENDING,
+        )
+    return payout
+
+
+def approve_payout_request(*, payout_id: int, admin_user, admin_notes: str = "") -> PayoutRequest:
+    with transaction.atomic():
+        payout = (
+            PayoutRequest.objects.select_for_update()
+            .select_related("organizer", "payout_account")
+            .filter(pk=payout_id)
+            .first()
+        )
+        if payout is None:
+            return None
+        if payout.status != PayoutRequest.Status.PENDING:
+            raise ConflictError("Payout request has already been reviewed.")
+
+        payout.status = PayoutRequest.Status.APPROVED
+        payout.admin_notes = admin_notes
+        payout.reviewed_by = admin_user
+        payout.reviewed_at = timezone.now()
+        payout.save(
+            update_fields=["status", "admin_notes", "reviewed_by", "reviewed_at", "updated_at"]
+        )
+
+        FinancialTransaction.objects.get_or_create(
+            payout_request=payout,
+            transaction_type=FinancialTransaction.TransactionType.PAYOUT,
+            defaults={
+                "organizer": payout.organizer,
+                "amount": payout.amount,
+                "description": f"Payout #{payout.id} approved",
+            },
+        )
+    return payout
+
+
+def reject_payout_request(*, payout_id: int, admin_user, admin_notes: str = "") -> PayoutRequest:
+    with transaction.atomic():
+        payout = (
+            PayoutRequest.objects.select_for_update()
+            .select_related("organizer", "payout_account")
+            .filter(pk=payout_id)
+            .first()
+        )
+        if payout is None:
+            return None
+        if payout.status != PayoutRequest.Status.PENDING:
+            raise ConflictError("Payout request has already been reviewed.")
+
+        payout.status = PayoutRequest.Status.REJECTED
+        payout.admin_notes = admin_notes
+        payout.reviewed_by = admin_user
+        payout.reviewed_at = timezone.now()
+        payout.save(
+            update_fields=["status", "admin_notes", "reviewed_by", "reviewed_at", "updated_at"]
+        )
+    return payout
