@@ -203,6 +203,46 @@ def simulate_online_payment(*, payment_id: int, user, result: str) -> Payment:
     return payment
 
 
+def create_pos_sale(*, staff_user, event: Event, items: list[dict]) -> Booking:
+    with transaction.atomic():
+        locked_event = Event.objects.select_for_update().get(pk=event.pk)
+        if locked_event.status != Event.Status.PUBLISHED:
+            raise ConflictError("Event is not available for POS sales.")
+
+        lines, total_amount = _lock_and_reserve_items(locked_event, items)
+
+        booking = Booking.objects.create(
+            booking_reference=generate_booking_reference(),
+            event=locked_event,
+            buyer=None,
+            sold_by=staff_user,
+            source=Booking.Source.POS,
+            status=Booking.Status.CONFIRMED,
+            total_amount=total_amount,
+        )
+        for tt, qty, unit_price, subtotal in lines:
+            BookingItem.objects.create(
+                booking=booking,
+                ticket_type=tt,
+                quantity=qty,
+                unit_price=unit_price,
+                subtotal=subtotal,
+            )
+
+        Payment.objects.create(
+            booking=booking,
+            method=Payment.Method.CASH,
+            status=Payment.Status.SUCCESS,
+            amount=total_amount,
+            transaction_ref=generate_transaction_ref(),
+            processed_at=timezone.now(),
+        )
+        _issue_tickets_for_booking(booking)
+        record_sale(booking)
+
+    return booking
+
+
 def render_qr_png_bytes(qr_token: str) -> bytes:
     """
     Generate a PNG image containing ONLY Ticket.qr_token.

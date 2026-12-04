@@ -5,8 +5,9 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.common.permissions import IsApprovedOrganizer, IsAttendee
-from apps.events.models import Event
+from apps.common.permissions import IsApprovedOrganizer, IsAttendee, IsPOS
+from apps.events.models import Event, StaffAssignment
+from apps.events.serializers import EventSerializer
 from apps.sales.models import Booking, Ticket
 from apps.sales.serializers import (
     BookingSerializer,
@@ -18,6 +19,7 @@ from apps.sales.serializers import (
 from apps.sales.services import (
     create_online_booking,
     create_online_payment,
+    create_pos_sale,
     render_qr_png_bytes,
     simulate_online_payment,
 )
@@ -130,3 +132,51 @@ class TicketDownloadView(APIView):
         response = HttpResponse(png_bytes, content_type="image/png")
         response["Content-Disposition"] = f'attachment; filename="{ticket.ticket_number}.png"'
         return response
+
+
+class POSEventListView(generics.ListAPIView):
+    permission_classes = [IsPOS]
+    serializer_class = EventSerializer
+
+    def get_queryset(self):
+        return (
+            Event.objects.filter(
+                staff_assignments__staff=self.request.user,
+                status=Event.Status.PUBLISHED,
+            )
+            .select_related("organizer", "organizer__organizer_profile")
+            .prefetch_related("ticket_types")
+            .distinct()
+        )
+
+
+class POSSaleListCreateView(generics.ListCreateAPIView):
+    permission_classes = [IsPOS]
+    serializer_class = BookingSerializer
+
+    def get_queryset(self):
+        return (
+            Booking.objects.filter(sold_by=self.request.user, source=Booking.Source.POS)
+            .select_related("event", "buyer", "sold_by")
+            .prefetch_related("items__ticket_type", "payments", "tickets__ticket_type", "tickets__check_in")
+        )
+
+    @extend_schema(request=CreateBookingSerializer, responses={201: BookingSerializer})
+    def create(self, request, *args, **kwargs):
+        serializer = CreateBookingSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        event = generics.get_object_or_404(
+            Event.objects.filter(
+                staff_assignments__staff=request.user,
+                status=Event.Status.PUBLISHED,
+            ).distinct(),
+            pk=serializer.validated_data["event"],
+        )
+        booking = create_pos_sale(
+            staff_user=request.user,
+            event=event,
+            items=serializer.validated_data["items"],
+        )
+        booking = self.get_queryset().get(pk=booking.pk)
+        return Response(BookingSerializer(booking).data, status=status.HTTP_201_CREATED)
