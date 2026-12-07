@@ -1,6 +1,9 @@
+name: ticketing-assessment
+
 services:
   db:
     image: postgres:16-alpine
+    container_name: ticketing-db
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-ticketing}
       POSTGRES_USER: ${POSTGRES_USER:-ticketing}
@@ -18,6 +21,7 @@ services:
   backend:
     build:
       context: ./backend
+    container_name: ticketing-backend
     env_file:
       - .env
     volumes:
@@ -32,6 +36,7 @@ services:
   frontend:
     build:
       context: ./frontend
+    container_name: ticketing-frontend
     env_file:
       - .env
     volumes:
