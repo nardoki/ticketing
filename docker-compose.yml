@@ -1,4 +1,4 @@
-name: ticketing-assessment
+name: ticketing
 
 services:
   db:
