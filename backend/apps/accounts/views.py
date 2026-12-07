@@ -157,6 +157,8 @@ class OrganizerStaffViewSet(viewsets.ModelViewSet):
     permission_classes = [IsApprovedOrganizer]
 
     def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return User.objects.none()
         return User.objects.filter(
             created_by=self.request.user,
             role__in=[User.Role.POS, User.Role.SCANNER],

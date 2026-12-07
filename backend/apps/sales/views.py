@@ -1,5 +1,6 @@
 from django.db.models import Count, Q
 from django.http import Http404, HttpResponse
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
 from rest_framework import generics, status, viewsets
 from rest_framework.permissions import IsAuthenticated
@@ -39,6 +40,8 @@ class BookingViewSet(viewsets.ReadOnlyModelViewSet):
         return [IsAuthenticated()]
 
     def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Booking.objects.none()
         user = self.request.user
         base = Booking.objects.select_related("event", "buyer", "sold_by").prefetch_related(
             "items__ticket_type", "payments", "tickets__ticket_type", "tickets__check_in"
@@ -92,6 +95,8 @@ class ScannerEventListView(generics.ListAPIView):
     serializer_class = EventSerializer
 
     def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Event.objects.none()
         return (
             Event.objects.filter(staff_assignments__staff=self.request.user)
             .select_related("organizer", "organizer__organizer_profile")
@@ -105,6 +110,8 @@ class ScannerAttendanceListView(generics.ListAPIView):
     serializer_class = CheckInSerializer
 
     def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return CheckIn.objects.none()
         qs = (
             CheckIn.objects.filter(event__staff_assignments__staff=self.request.user)
             .select_related("ticket", "ticket__ticket_type", "event", "scanned_by")
@@ -119,6 +126,7 @@ class ScannerAttendanceListView(generics.ListAPIView):
 class OrganizerEventAttendanceView(APIView):
     permission_classes = [IsApprovedOrganizer]
 
+    @extend_schema(responses={200: OpenApiTypes.OBJECT})
     def get(self, request, event_id):
         event = generics.get_object_or_404(
             Event.objects.filter(organizer=request.user),
@@ -181,6 +189,8 @@ class AttendeeTicketListView(generics.ListAPIView):
     serializer_class = TicketSerializer
 
     def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Ticket.objects.none()
         return (
             Ticket.objects.select_related("event", "ticket_type", "booking", "check_in")
             .filter(owner=self.request.user)
@@ -220,6 +230,8 @@ class POSEventListView(generics.ListAPIView):
     serializer_class = EventSerializer
 
     def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Event.objects.none()
         return (
             Event.objects.filter(
                 staff_assignments__staff=self.request.user,
@@ -236,6 +248,8 @@ class POSSaleListCreateView(generics.ListCreateAPIView):
     serializer_class = BookingSerializer
 
     def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Booking.objects.none()
         return (
             Booking.objects.filter(sold_by=self.request.user, source=Booking.Source.POS)
             .select_related("event", "buyer", "sold_by")
@@ -283,6 +297,8 @@ class ScannerEventListView(generics.ListAPIView):
     serializer_class = EventSerializer
 
     def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Event.objects.none()
         return (
             Event.objects.filter(staff_assignments__staff=self.request.user)
             .select_related("organizer", "organizer__organizer_profile")
@@ -296,6 +312,8 @@ class ScannerAttendanceListView(generics.ListAPIView):
     serializer_class = CheckInSerializer
 
     def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return CheckIn.objects.none()
         qs = (
             CheckIn.objects.filter(event__staff_assignments__staff=self.request.user)
             .select_related("ticket", "ticket__ticket_type", "event", "scanned_by")
@@ -310,6 +328,7 @@ class ScannerAttendanceListView(generics.ListAPIView):
 class OrganizerEventAttendanceView(APIView):
     permission_classes = [IsApprovedOrganizer]
 
+    @extend_schema(responses={200: OpenApiTypes.OBJECT})
     def get(self, request, event_id):
         event = generics.get_object_or_404(
             Event.objects.filter(organizer=request.user),

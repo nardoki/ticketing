@@ -2,6 +2,7 @@ from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.db.models import Sum
 from django.http import Http404
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
 from rest_framework import generics, status, viewsets
 from rest_framework.decorators import action
@@ -47,6 +48,8 @@ class OrganizerPayoutAccountViewSet(viewsets.ModelViewSet):
     pagination_class = None
 
     def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return PayoutAccount.objects.none()
         return PayoutAccount.objects.filter(organizer=self.request.user)
 
     def perform_create(self, serializer):
@@ -61,6 +64,8 @@ class OrganizerPayoutListCreateView(generics.ListCreateAPIView):
     serializer_class = PayoutRequestSerializer
 
     def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return PayoutRequest.objects.none()
         return PayoutRequest.objects.select_related(
             "organizer", "organizer__organizer_profile", "payout_account"
         ).filter(organizer=self.request.user)
@@ -88,6 +93,8 @@ class AdminPayoutViewSet(viewsets.ReadOnlyModelViewSet):
     filterset_fields = ["status"]
 
     def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return PayoutRequest.objects.none()
         return PayoutRequest.objects.select_related(
             "organizer", "organizer__organizer_profile", "payout_account"
         ).all()
@@ -141,6 +148,7 @@ class AdminSettingsView(APIView):
 class DashboardView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses={200: OpenApiTypes.OBJECT})
     def get(self, request):
         user = request.user
         if user.role == User.Role.ADMIN:

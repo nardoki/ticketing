@@ -107,6 +107,8 @@ class EventTicketTypeListCreateView(generics.ListCreateAPIView):
         return generics.get_object_or_404(qs.filter(organizer=user), pk=self.kwargs["event_id"])
 
     def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return TicketType.objects.none()
         event = self._get_visible_event()
         return TicketType.objects.filter(event=event)
 
